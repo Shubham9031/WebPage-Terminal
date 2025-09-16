@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>SiWi Remote Terminal</title>
+  <style>
+    body { 
+      background: black;
+      color: #0f0;
+      font-family: monospace;
+      padding: 10px; 
+    }
+    #chatBox {
+      height: 300px; 
+      overflow-y: auto; 
+      border: 1px solid #0f0; 
+      padding: 5px; 
+      white-space: pre-wrap; 
+      margin-bottom: 10px; 
+    }
+    #messageInput { 
+      width: 70%; 
+      padding: 8px; 
+      color: #0f0; 
+      background: black; 
+      border: 1px solid #0f0; 
+    }
+    #sendBtn {
+      padding: 8px 12px; 
+      background: #0f0; 
+      color: black; 
+      border: none; 
+      cursor: pointer; 
+    }
+    #sendBtn:hover { 
+      background: #0c0; 
+    }
+    #connectBtn, #disconnectBtn { 
+      margin-left: 5px; 
+      padding: 5px 10px; 
+      cursor: pointer; 
+    }
+    #disconnectBtn { 
+      background: #f00; 
+      color: white; 
+      border: none; 
+    }
+    #disconnectBtn:hover { 
+      background: #c00; 
+    }
+  </style>
+</head>
+<body>
+  <h2>SiWi Remote Terminal</h2>
+  <div>
+    <label for="imeiInput">Enter IMEI: </label>
+    <input type="text" id="imeiInput" placeholder="Enter your IMEI" />
+    <button id="connectBtn">Connect</button>
+    <button id="disconnectBtn" disabled>Disconnect</button>
+  </div>
+  <pre id="chatBox"></pre>
+  <input type="text" id="messageInput" placeholder="Type your message" disabled />
+  <button id="sendBtn" disabled>Send</button>
+
+  <script>
+    const imeiInput = document.getElementById('imeiInput');
+    const connectBtn = document.getElementById('connectBtn');
+    const disconnectBtn = document.getElementById('disconnectBtn');
+    const chatBox = document.getElementById('chatBox');
+    const messageInput = document.getElementById('messageInput');
+    const sendBtn = document.getElementById('sendBtn');
+
+    let ws;
+    let isBound = false;
+    const PASSWORD = 'acutepass'; // Change to your actual password
+
+    function addToChat(text) {
+      chatBox.textContent += text + '\\n';
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    connectBtn.onclick = () => {
+      const imei = imeiInput.value.trim();
+      if (!imei) {
+        alert('Please enter your IMEI');
+        return;
+      }
+
+      const wsProtocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+      const wsPort = 4408; // Update if server port changes
+      const wsUrl = `${wsProtocol}://${window.location.hostname}:${wsPort}`;
+
+      ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        addToChat(`Connected, sending bind: BIND:${imei}:${PASSWORD}`);
+        ws.send(`BIND:${imei}:${PASSWORD}`);
+      };
+
+      ws.onmessage = (event) => {
+        const msg = event.data.trim();
+        addToChat('Server: ' + msg);
+        if (!isBound) {
+          if (msg.startsWith('BIND OK') || msg.toLowerCase().includes('welcome') || msg.startsWith('BOUND to IMEI')) {
+            isBound = true;
+            addToChat('Binding successful! You may now send messages.');
+            imeiInput.disabled = true;
+            connectBtn.disabled = true;
+            disconnectBtn.disabled = false;
+            messageInput.disabled = false;
+            sendBtn.disabled = false;
+          } else if (msg.startsWith('ERROR')) {
+            addToChat('Bind failed. Please check IMEI and password and try again.');
+            ws.close();
+          }
+        }
+      };
+
+      ws.onerror = (error) => {
+        addToChat('WebSocket error: ' + error.message);
+        console.error('WebSocket Error:', error);
+      };
+
+      ws.onclose = () => {
+        addToChat('Disconnected from server.');
+        imeiInput.disabled = false;
+        connectBtn.disabled = false;
+        disconnectBtn.disabled = true;
+        messageInput.disabled = true;
+        sendBtn.disabled = true;
+        isBound = false;
+        ws = null;
+      };
+    };
+
+    disconnectBtn.onclick = () => {
+      if (ws) {
+        ws.close();
+        ws = null;
+      }
+    };
+
+    sendBtn.onclick = () => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        alert('WebSocket is not connected.');
+        return;
+      }
+      if (!isBound) {
+        alert('You must bind first before sending messages.');
+        return;
+      }
+      const message = messageInput.value.trim();
+      if (!message) return;
+
+      ws.send('MSG:' + message);
+      addToChat('You: ' + message);
+      messageInput.value = '';
+    };
+
+    messageInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') sendBtn.click();
+    });
+  </script>
+
+</body>
+</html>
+const net = require('net');
+const http = require('http');
+const WebSocket = require('ws');
+const express = require('express');
+const path = require('path');
+
+const app = express();
+app.use(express.static(path.join(__dirname, 'public')));
+const server = http.createServer(app);
+const wss = new WebSocket.Server({ server });
+
+// Bridge class manages one IMEI’s TCP socket and related WS clients
+class Bridge {
+  constructor(imei, tcpSocket) {
+    this.imei = imei;
+    this.tcpSocket = tcpSocket;
+    this.wsClients = new Set();
+
+    tcpSocket.on('data', (data) => {
+      const msg = data.toString().trim();
+      this.broadcastToWsClients(`From TCP [${imei}]: ${msg}`);
+    });
+
+    tcpSocket.on('close', () => {
+      this.broadcastToWsClients('TCP client disconnected');
+      this.wsClients.forEach(ws => {
+        ws.bridge = null;
+        ws.send('Bridge closed: Disconnected from TCP client');
+      });
+      bridges.delete(imei);
+      imeiToPassword.delete(imei);
+    });
+
+    tcpSocket.on('error', (err) => {
+      console.error(`TCP client error [${imei}]:`, err.message);
+    });
+  }
+
+  addWsClient(ws) {
+    this.wsClients.add(ws);
+    ws.bridge = this;
+    ws.send('Connected to bridge for IMEI: ' + this.imei);
+  }
+
+  removeWsClient(ws) {
+    this.wsClients.delete(ws);
+    ws.bridge = null;
+  }
+
+  broadcastToWsClients(message) {
+    this.wsClients.forEach((ws) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(message);
+      }
+    });
+  }
+
+  sendToTcp(message) {
+    if (this.tcpSocket && !this.tcpSocket.destroyed) {
+      this.tcpSocket.write(message + "\r\n");
+    }
+  }
+}
+
+const bridges = new Map(); // imei => Bridge instance
+const imeiToPassword = new Map(); // imei => password
+
+// Extract IMEI from device string (support both formats)
+function extractIMEI(raw) {
+  let match = raw.match(/^\$RDBG,\d+,(\d+)#?$/);
+  if (match) return match[1];
+  match = raw.match(/^\$RDBG,(\d+)#?$/);
+  if (match) return match[1];
+  return null;
+}
+
+// WebSocket server
+wss.on('connection', (ws) => {
+  ws.deviceId = 'ws-' + Math.random().toString(36).substr(2, 9);
+  console.log(`WS client connected: ${ws.deviceId}`);
+
+  ws.on('message', (msg) => {
+    const messageStr = (typeof msg === 'string') ? msg : msg.toString('utf8');
+
+    if (messageStr.startsWith('BIND:')) {
+      // Expect BIND:IMEI:PASSWORD format
+      const bindParts = messageStr.slice(5).split(':');
+      const imei = bindParts[0]?.trim();
+      const password = bindParts[1]?.trim();
+
+      if (!imei || !password) {
+        ws.send('ERROR: BIND format: BIND:<IMEI>:<PASSWORD>');
+        return;
+      }
+
+      imeiToPassword.set(imei, password);
+
+      if (bridges.has(imei)) {
+        bridges.get(imei).addWsClient(ws);
+        ws.send(`BOUND to IMEI: ${imei}`);
+        console.log(`WS client ${ws.deviceId} bound to IMEI ${imei} with password`);
+      } else {
+        ws.send(`BOUND to IMEI: ${imei}. Waiting for TCP client connection.`);
+        console.log(`WS client ${ws.deviceId} bound to IMEI ${imei} (waiting TCP)`);
+      }
+
+      return;
+    }
+
+    if (messageStr.startsWith('MSG:')) {
+      if (!ws.bridge) {
+        ws.send('ERROR: You must BIND first using BIND:<IMEI>:<PASSWORD>');
+        return;
+      }
+      const text = messageStr.slice(4).trim();
+      ws.bridge.sendToTcp(text);
+      return;
+    }
+
+    ws.send('ERROR: Invalid command. Use BIND:<IMEI>:<PASSWORD> or MSG:<message>');
+  });
+
+  ws.on('close', () => {
+    if (ws.bridge) {
+      ws.bridge.removeWsClient(ws);
+    }
+    console.log(`WS client disconnected: ${ws.deviceId}`);
+  });
+});
+
+// TCP server with automatic password handling from dynamic store
+const tcpServer = net.createServer((socket) => {
+  let imei = null;
+  let buffer = '';
+  let passwordSent = false;
+
+  console.log('TCP client connected:', socket.remoteAddress, socket.remotePort);
+
+  socket.on('data', (data) => {
+    buffer += data.toString('utf8');
+    let newlineIndex;
+
+    while ((newlineIndex = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, newlineIndex).trim();
+      buffer = buffer.slice(newlineIndex + 1);
+
+      if (!imei) {
+        const extractedIMEI = extractIMEI(line);
+        if (extractedIMEI) {
+          imei = extractedIMEI;
+
+          if (bridges.has(imei)) {
+            const oldBridge = bridges.get(imei);
+            console.log(`Closing old TCP connection for IMEI ${imei}`);
+            oldBridge.tcpSocket.destroy();
+            bridges.delete(imei);
+          }
+
+          const bridge = new Bridge(imei, socket);
+          bridges.set(imei, bridge);
+          console.log(`TCP client registered IMEI: ${imei}`);
+
+          // No unsolicited messages sent to TCP client
+        } else {
+          console.log(`Ignoring non-IMEI TCP line: ${line}`);
+        }
+        continue;
+      }
+
+      if (line.includes('Please enter password')) {
+        if (!passwordSent && imeiToPassword.has(imei)) {
+          socket.write(imeiToPassword.get(imei) + '\r\n');
+          passwordSent = true;
+          console.log(`Sent password for IMEI ${imei}`);
+        } else {
+          console.log(`No password found or already sent for IMEI ${imei}`);
+        }
+        continue;
+      }
+
+      if (line.includes('Invalid password')) {
+        console.log(`Invalid password for IMEI ${imei}, closing connection`);
+        socket.destroy();
+        continue;
+      }
+
+      console.log(`[TCP ${imei}] Message: ${line}`);
+    }
+  });
+
+  socket.on('close', () => {
+    console.log(`TCP client disconnected: ${imei || socket.remoteAddress}`);
+    if (imei && bridges.has(imei)) {
+      const bridge = bridges.get(imei);
+      bridge.broadcastToWsClients('TCP client disconnected');
+      bridges.delete(imei);
+      imeiToPassword.delete(imei);
+    }
+  });
+
+  socket.on('error', (err) => {
+    console.error(`TCP client error [${imei || socket.remoteAddress}]:`, err.message);
+  });
+});
+
+server.listen(4408, () => {
+  console.log('HTTP + WebSocket server running at http://localhost:4408');
+});
+
+tcpServer.listen(4404, () => {
+  console.log('TCP server running on port 4404');
+});

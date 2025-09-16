@@ -1,0 +1,113 @@
+<html>
+<head>
+  <title>SiWi Remote Terminal</title>
+  <style>
+    body { background:black; color:#0f0; font-family:monospace; padding:10px; }
+    #chatBox { height:300px; overflow-y:auto; border:1px solid #0f0; padding:5px; white-space:pre-wrap; margin-bottom:10px; }
+    input, button { font-family:monospace; }
+    #messageInput { width:70%; padding:8px; color:#0f0; background:black; border:1px solid #0f0; }
+    #sendBtn { padding:8px 12px; background:#0f0; color:black; border:none; cursor:pointer; }
+    #sendBtn:hover { background:#0c0; }
+    #connectBtn, #disconnectBtn { margin-left:5px; padding:5px 10px; cursor:pointer; }
+    #disconnectBtn { background:#f00; color:white; border:none; }
+    #disconnectBtn:hover { background:#c00; }
+  </style>
+</head>
+<body>
+  <h2>SiWi Remote Terminal</h2>
+  <div>
+    <label for="imeiInput">Enter IMEI: </label>
+    <input type="text" id="imeiInput" placeholder="Enter your IMEI" />
+    <button id="connectBtn">Connect</button>
+    <button id="disconnectBtn" disabled>Disconnect</button>
+  </div>
+  <pre id="chatBox"></pre>
+  <input type="text" id="messageInput" placeholder="Type your message" disabled />
+  <button id="sendBtn" disabled>Send</button>
+
+  <script>
+    const imeiInput = document.getElementById('imeiInput');
+    const connectBtn = document.getElementById('connectBtn');
+    const disconnectBtn = document.getElementById('disconnectBtn');
+    const chatBox = document.getElementById('chatBox');
+    const messageInput = document.getElementById('messageInput');
+    const sendBtn = document.getElementById('sendBtn');
+
+    let ws;
+    let isBound = false;
+    const PASSWORD = 'acutepass';
+
+    function addToChat(text) {
+      chatBox.textContent += text + '\n';
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    connectBtn.onclick = () => {
+      const imei = imeiInput.value.trim();
+      if (!imei) {
+        alert('Please enter IMEI');
+        return;
+      }
+
+      const wsProtocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+      const wsUrl = `${wsProtocol}://${window.location.hostname}:4408`;
+
+      ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        addToChat(`Connecting... BIND:${imei}:${PASSWORD}`);
+        ws.send(`BIND:${imei}:${PASSWORD}`);
+        isBound = false;
+      };
+
+      ws.onmessage = (event) => {
+        const msg = event.data.trim();
+        addToChat('Server: ' + msg);
+
+        if (!isBound) {
+          if (msg.startsWith('✅ Connected to IMEI') || msg.startsWith('BOUND to IMEI')) {
+            isBound = true;
+            addToChat('✅ Binding successful! Start chatting...');
+            imeiInput.disabled = true;
+            connectBtn.disabled = true;
+            disconnectBtn.disabled = false;
+            messageInput.disabled = false;
+            sendBtn.disabled = false;
+          }
+        }
+      };
+
+      ws.onclose = () => {
+        addToChat('❌ Disconnected from server');
+        imeiInput.disabled = false;
+        connectBtn.disabled = false;
+        disconnectBtn.disabled = true;
+        messageInput.disabled = true;
+        sendBtn.disabled = true;
+        isBound = false;
+        ws = null;
+      };
+    };
+
+    disconnectBtn.onclick = () => {
+      if (ws) ws.close();
+    };
+
+    sendBtn.onclick = () => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        alert('WebSocket not connected.');
+        return;
+      }
+      const message = messageInput.value.trim();
+      if (!message) return;
+      ws.send('MSG:' + message);
+      addToChat('You: ' + message);
+      messageInput.value = '';
+    };
+
+    messageInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') sendBtn.click();
+    });
+  </script>
+</body>
+</html>
